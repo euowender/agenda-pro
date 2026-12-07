@@ -15,9 +15,12 @@ import { POST as criarServico } from "@/app/api/servicos/route";
 import { POST as criarCliente } from "@/app/api/clientes/route";
 import { GET as listarAgendamentos, POST as criarAgendamento } from "@/app/api/agendamentos/route";
 import { POST as cancelarAgendamento } from "@/app/api/agendamentos/[id]/cancelar/route";
+import { POST as concluirAgendamento } from "@/app/api/agendamentos/[id]/concluir/route";
 import { POST as processarNotificacoes } from "@/app/api/notificacoes/route";
+import { GET as me } from "@/app/api/auth/me/route";
+import { POST as logout } from "@/app/api/auth/logout/route";
 import { fecharDb } from "@/lib/repositorios/db";
-import { listarNotificacoes } from "@/lib/repositorios/repositorios";
+import { criarAgendamento as inserirAgendamento, listarNotificacoes } from "@/lib/repositorios/repositorios";
 
 // Testes de integração: chamam os handlers das rotas com Request reais,
 // exercitando auth (cookie), RBAC, multi-tenant, conflito e fila.
@@ -313,6 +316,200 @@ describe("multi-tenant", () => {
       }, cookieB),
     );
     expect(tentativa.status).toBe(404);
+  });
+});
+
+describe("sessão, validação e vínculos", () => {
+  it("GET /api/auth/me devolve o usuário da sessão; sem cookie, 401", async () => {
+    const ok = await me(requisicao("http://teste/api/auth/me", "GET", undefined, cookieAdmin));
+    expect(ok.status).toBe(200);
+    const dados = await ok.json();
+    expect(dados.usuario.email).toBe("admin@clinica.teste");
+    expect(dados.usuario.papel).toBe("admin");
+
+    const sem = await me(requisicao("http://teste/api/auth/me", "GET"));
+    expect(sem.status).toBe(401);
+
+    const malformado = await me(
+      requisicao("http://teste/api/auth/me", "GET", undefined, "agenda_sessao=%E0%A4%A"),
+    );
+    expect(malformado.status).toBe(401);
+  });
+
+  it("logout invalida a sessão", async () => {
+    const loginRes = await login(
+      requisicao("http://teste/api/auth/login", "POST", { email: "admin@clinica.teste", senha: "senha-segura-123" }),
+    );
+    const cookie = cookieDaResposta(loginRes);
+    await logout(requisicao("http://teste/api/auth/logout", "POST", undefined, cookie));
+    const depois = await me(requisicao("http://teste/api/auth/me", "GET", undefined, cookie));
+    expect(depois.status).toBe(401);
+  });
+
+  it("JSON malformado retorna 400 com código JSON_INVALIDO", async () => {
+    const res = await login(
+      new Request("http://teste/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{invalido",
+      }),
+    );
+    expect(res.status).toBe(400);
+    expect((await res.json()).codigo).toBe("JSON_INVALIDO");
+  });
+
+  it("cancelar com id não numérico retorna 400 (não 404)", async () => {
+    const res = await cancelarAgendamento(
+      requisicao("http://teste/api/agendamentos/abc/cancelar", "POST", undefined, cookieAdmin),
+      { params: Promise.resolve({ id: "abc" }) },
+    );
+    expect(res.status).toBe(400);
+  });
+
+  it("usuário cliente sem clienteId é rejeitado (400)", async () => {
+    const res = await criarUsuario(
+      requisicao("http://teste/api/usuarios", "POST", {
+        nome: "Sem Vínculo", email: "semvinculo@clinica.teste", senha: "senha-segura-123",
+        papel: "cliente",
+      }, cookieAdmin),
+    );
+    expect(res.status).toBe(400);
+  });
+
+  it("admin com vínculo de cliente é rejeitado (400)", async () => {
+    const res = await criarUsuario(
+      requisicao("http://teste/api/usuarios", "POST", {
+        nome: "Admin Vínculo", email: "adminvinculo@clinica.teste", senha: "senha-segura-123",
+        papel: "admin", clienteId,
+      }, cookieAdmin),
+    );
+    expect(res.status).toBe(400);
+  });
+
+  it("vínculo com profissional de outra empresa retorna 404", async () => {
+    const resB = await registro(
+      requisicao("http://teste/api/auth/registro", "POST", {
+        empresaNome: "Empresa C",
+        nome: "Admin C",
+        email: "admin@empresac.teste",
+        senha: "senha-segura-789",
+      }),
+    );
+    const cookieC = cookieDaResposta(resB);
+    const res = await criarUsuario(
+      requisicao("http://teste/api/usuarios", "POST", {
+        nome: "Pro Alheio", email: "proalheio@empresac.teste", senha: "senha-segura-123",
+        papel: "profissional", profissionalId,
+      }, cookieC),
+    );
+    expect(res.status).toBe(404);
+  });
+
+  it("query da listagem é validada: ids inválidos e período invertido dão 400", async () => {
+    const invalida = await listarAgendamentos(
+      requisicao("http://teste/api/agendamentos?profissionalId=abc", "GET", undefined, cookieAdmin),
+    );
+    expect(invalida.status).toBe(400);
+
+    const invertida = await listarAgendamentos(
+      requisicao(
+        "http://teste/api/agendamentos?de=2027-01-02T00:00:00.000Z&ate=2027-01-01T00:00:00.000Z",
+        "GET", undefined, cookieAdmin,
+      ),
+    );
+    expect(invertida.status).toBe(400);
+  });
+
+  it("listagem pagina com limite/offset e informa total; filtro por status funciona", async () => {
+    const pagina = await listarAgendamentos(
+      requisicao("http://teste/api/agendamentos?limite=2&offset=0", "GET", undefined, cookieAdmin),
+    );
+    expect(pagina.status).toBe(200);
+    const dados = await pagina.json();
+    expect(dados.agendamentos.length).toBeLessThanOrEqual(2);
+    expect(dados.total).toBeGreaterThanOrEqual(dados.agendamentos.length);
+    expect(dados.limite).toBe(2);
+
+    const cancelados = await listarAgendamentos(
+      requisicao("http://teste/api/agendamentos?status=cancelado", "GET", undefined, cookieAdmin),
+    );
+    const dadosCancelados = await cancelados.json();
+    expect(dadosCancelados.total).toBeGreaterThanOrEqual(1);
+    expect(dadosCancelados.agendamentos.every((a: { status: string }) => a.status === "cancelado")).toBe(true);
+  });
+
+  it("cliente pedindo agendamentos de outro cliente recebe lista vazia (escopo)", async () => {
+    const res = await listarAgendamentos(
+      requisicao(`http://teste/api/agendamentos?clienteId=${clienteId + 999}`, "GET", undefined, cookieCliente),
+    );
+    expect(res.status).toBe(200);
+    expect((await res.json()).agendamentos).toEqual([]);
+  });
+});
+
+describe("conclusão de agendamento", () => {
+  let agendamentoPassadoId = 0;
+
+  it("concluir antes do início retorna 422", async () => {
+    const futuro = await criarAgendamento(
+      requisicao("http://teste/api/agendamentos", "POST", {
+        profissionalId, servicoId, clienteId,
+        inicio: (() => { const d = new Date(proximaSegunda10h()); d.setHours(16, 0, 0, 0); return d.toISOString(); })(),
+      }, cookieAdmin),
+    );
+    const id = (await futuro.json()).agendamento.id;
+    const res = await concluirAgendamento(
+      requisicao(`http://teste/api/agendamentos/${id}/concluir`, "POST", undefined, cookieAdmin),
+      { params: Promise.resolve({ id: String(id) }) },
+    );
+    expect(res.status).toBe(422);
+    expect((await res.json()).codigo).toBe("CONCLUSAO_ANTECIPADA");
+  });
+
+  it("profissional conclui o próprio agendamento já iniciado; cliente não conclui (403)", async () => {
+    // Insere direto no repositório um agendamento com início no passado
+    // (a API não cria no passado, por regra de domínio).
+    const empresaId = (await (await me(requisicao("http://teste/api/auth/me", "GET", undefined, cookieAdmin))).json()).usuario.empresaId;
+    const adminId = (await (await me(requisicao("http://teste/api/auth/me", "GET", undefined, cookieAdmin))).json()).usuario.id;
+    const inicio = new Date(Date.now() - 30 * 60_000);
+    const fim = new Date(Date.now() + 30 * 60_000);
+    const criado = inserirAgendamento({
+      empresaId, profissionalId, servicoId, clienteId,
+      inicio: inicio.toISOString(), fim: fim.toISOString(), criadoPor: adminId,
+    });
+    agendamentoPassadoId = criado.id;
+
+    const clienteTentou = await concluirAgendamento(
+      requisicao(`http://teste/api/agendamentos/${agendamentoPassadoId}/concluir`, "POST", undefined, cookieCliente),
+      { params: Promise.resolve({ id: String(agendamentoPassadoId) }) },
+    );
+    expect(clienteTentou.status).toBe(403);
+
+    const res = await concluirAgendamento(
+      requisicao(`http://teste/api/agendamentos/${agendamentoPassadoId}/concluir`, "POST", undefined, cookieProfissional),
+      { params: Promise.resolve({ id: String(agendamentoPassadoId) }) },
+    );
+    expect(res.status).toBe(200);
+    expect((await res.json()).agendamento.status).toBe("concluido");
+
+    const notificacoes = listarNotificacoes(empresaId);
+    expect(notificacoes.some((n) => n.tipo === "agendamento_concluido")).toBe(true);
+  });
+
+  it("concluir de novo e cancelar concluído retornam 409 JA_CONCLUIDO", async () => {
+    const deNovo = await concluirAgendamento(
+      requisicao(`http://teste/api/agendamentos/${agendamentoPassadoId}/concluir`, "POST", undefined, cookieAdmin),
+      { params: Promise.resolve({ id: String(agendamentoPassadoId) }) },
+    );
+    expect(deNovo.status).toBe(409);
+    expect((await deNovo.json()).codigo).toBe("JA_CONCLUIDO");
+
+    const cancelar = await cancelarAgendamento(
+      requisicao(`http://teste/api/agendamentos/${agendamentoPassadoId}/cancelar`, "POST", undefined, cookieAdmin),
+      { params: Promise.resolve({ id: String(agendamentoPassadoId) }) },
+    );
+    expect(cancelar.status).toBe(409);
+    expect((await cancelar.json()).codigo).toBe("JA_CONCLUIDO");
   });
 });
 

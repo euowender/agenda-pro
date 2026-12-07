@@ -46,3 +46,14 @@ export function exigirPodeCriarAgendamento(usuario: Usuario, clienteId: number):
 export function exigirPodeCancelar(usuario: Usuario, ag: Agendamento): void {
   exigirPodeVerAgendamento(usuario, ag);
 }
+
+/**
+ * Concluir é ação da equipe: admin conclui qualquer agendamento da empresa
+ * e o profissional conclui os da própria agenda. Cliente não conclui.
+ */
+export function exigirPodeConcluir(usuario: Usuario, ag: Agendamento): void {
+  if (usuario.empresaId !== ag.empresaId) throw erros.naoEncontrado("Agendamento");
+  if (usuario.papel === "admin") return;
+  if (usuario.papel === "profissional" && usuario.profissionalId === ag.profissionalId) return;
+  throw erros.semPermissao();
+}

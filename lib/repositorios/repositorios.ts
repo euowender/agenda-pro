@@ -9,6 +9,7 @@ import type {
   Usuario,
 } from "@/lib/dominio/tipos";
 import { agoraIso, obterDb } from "./db";
+import type { Intervalo } from "@/lib/dominio/tipos";
 
 // Repositórios: único lugar com SQL. Todas as consultas de leitura/escrita
 // de negócio recebem empresaId para garantir o isolamento multi-tenant.
@@ -229,27 +230,88 @@ export function buscarAgendamento(empresaId: number, id: number): Agendamento | 
   return linha ? mapAgendamento(linha) : null;
 }
 
-export function listarAgendamentosDoProfissional(profissionalId: number): Agendamento[] {
+/**
+ * Agendamentos ativos do profissional que podem conflitar com o intervalo
+ * (sobreposição resolvida no SQL; o domínio revalida em memória).
+ */
+export function listarAgendamentosDoProfissional(
+  profissionalId: number,
+  intervalo: Intervalo,
+): Agendamento[] {
   const linhas = obterDb()
-    .prepare("SELECT * FROM agendamentos WHERE profissional_id = ? ORDER BY inicio")
-    .all(profissionalId) as LinhaAgendamento[];
+    .prepare(
+      `SELECT * FROM agendamentos
+       WHERE profissional_id = ? AND status = 'agendado' AND inicio < ? AND fim > ?
+       ORDER BY inicio`,
+    )
+    .all(
+      profissionalId,
+      new Date(intervalo.fimMs).toISOString(),
+      new Date(intervalo.inicioMs).toISOString(),
+    ) as LinhaAgendamento[];
   return linhas.map(mapAgendamento);
+}
+
+export interface FiltrosAgendamentos {
+  profissionalId?: number;
+  clienteId?: number;
+  /** Início do período (inclusivo), ISO 8601. */
+  de?: string;
+  /** Fim do período (exclusivo), ISO 8601. */
+  ate?: string;
+  status?: Agendamento["status"];
+  limite?: number;
+  offset?: number;
+  /**
+   * Escopo forçado pelo papel do usuário (profissional: a própria agenda;
+   * cliente: os próprios). Tem precedência sobre os filtros: pedir outro
+   * profissional/cliente fora do escopo resulta em lista vazia.
+   */
+  escopo?: { profissionalId?: number; clienteId?: number };
 }
 
 export function listarAgendamentos(
   empresaId: number,
-  filtros: { profissionalId?: number; clienteId?: number; de?: string; ate?: string } = {},
-): Agendamento[] {
+  filtros: FiltrosAgendamentos = {},
+): { itens: Agendamento[]; total: number } {
   const condicoes = ["empresa_id = ?"];
   const params: unknown[] = [empresaId];
-  if (filtros.profissionalId !== undefined) { condicoes.push("profissional_id = ?"); params.push(filtros.profissionalId); }
-  if (filtros.clienteId !== undefined) { condicoes.push("cliente_id = ?"); params.push(filtros.clienteId); }
+
+  const aplicarEscopo = (
+    coluna: string,
+    filtro: number | undefined,
+    escopo: number | undefined,
+  ) => {
+    if (escopo !== undefined && filtro !== undefined && filtro !== escopo) {
+      condicoes.push("1 = 0");
+      return;
+    }
+    const valor = escopo ?? filtro;
+    if (valor !== undefined) {
+      condicoes.push(`${coluna} = ?`);
+      params.push(valor);
+    }
+  };
+  aplicarEscopo("profissional_id", filtros.profissionalId, filtros.escopo?.profissionalId);
+  aplicarEscopo("cliente_id", filtros.clienteId, filtros.escopo?.clienteId);
+
   if (filtros.de) { condicoes.push("inicio >= ?"); params.push(filtros.de); }
-  if (filtros.ate) { condicoes.push("inicio <= ?"); params.push(filtros.ate); }
+  if (filtros.ate) { condicoes.push("inicio < ?"); params.push(filtros.ate); }
+  if (filtros.status) { condicoes.push("status = ?"); params.push(filtros.status); }
+
+  const where = condicoes.join(" AND ");
+  const totalLinha = obterDb()
+    .prepare(`SELECT COUNT(*) AS total FROM agendamentos WHERE ${where}`)
+    .get(...params) as { total: number };
+
+  const limite = filtros.limite ?? 500;
+  const offset = filtros.offset ?? 0;
   const linhas = obterDb()
-    .prepare(`SELECT * FROM agendamentos WHERE ${condicoes.join(" AND ")} ORDER BY inicio`)
-    .all(...params) as LinhaAgendamento[];
-  return linhas.map(mapAgendamento);
+    .prepare(
+      `SELECT * FROM agendamentos WHERE ${where} ORDER BY inicio, id LIMIT ? OFFSET ?`,
+    )
+    .all(...params, limite, offset) as LinhaAgendamento[];
+  return { itens: linhas.map(mapAgendamento), total: totalLinha.total };
 }
 
 export function atualizarStatusAgendamento(empresaId: number, id: number, status: Agendamento["status"]): Agendamento {
@@ -275,20 +337,43 @@ export function enfileirarNotificacao(empresaId: number, tipo: string, destino: 
   return mapNotificacao(linha);
 }
 
-export function listarNotificacoesPendentes(agora: string, limite = 50): Notificacao[] {
+export function listarNotificacoesPendentes(
+  empresaId: number,
+  agora: string,
+  limite = 50,
+): Notificacao[] {
   const linhas = obterDb()
     .prepare(
-      `SELECT * FROM notificacoes WHERE status = 'pendente' AND proxima_tentativa <= ?
+      `SELECT * FROM notificacoes
+       WHERE empresa_id = ? AND status = 'pendente' AND proxima_tentativa <= ?
        ORDER BY proxima_tentativa LIMIT ?`,
     )
-    .all(agora, limite) as LinhaNotificacao[];
+    .all(empresaId, agora, limite) as LinhaNotificacao[];
   return linhas.map(mapNotificacao);
 }
 
-export function marcarNotificacaoEnviada(id: number): void {
+/**
+ * Reivindica uma notificação para processamento empurrando a próxima
+ * tentativa para o fim do "lease". Se outro processador já a reivindicou
+ * (ou ela já foi enviada), retorna false — é o que impede envio duplicado
+ * quando dois processamentos rodam ao mesmo tempo. Se o processador cair
+ * no meio do envio, o lease expira e a notificação volta a ser elegível
+ * (semântica at-least-once, documentada no README).
+ */
+export function reivindicarNotificacao(id: number, agora: string, leaseAte: string): boolean {
+  const info = obterDb()
+    .prepare(
+      `UPDATE notificacoes SET proxima_tentativa = ?
+       WHERE id = ? AND status = 'pendente' AND proxima_tentativa <= ?`,
+    )
+    .run(leaseAte, id, agora);
+  return info.changes > 0;
+}
+
+export function marcarNotificacaoEnviada(id: number, enviadaEm: string = agoraIso()): void {
   obterDb()
     .prepare("UPDATE notificacoes SET status = 'enviada', enviada_em = ?, tentativas = tentativas + 1 WHERE id = ?")
-    .run(agoraIso(), id);
+    .run(enviadaEm, id);
 }
 
 export function registrarFalhaNotificacao(id: number, proximaTentativa: string | null): void {

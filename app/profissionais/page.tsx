@@ -1,11 +1,14 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import { buscarJson, buscarUsuarioAtual, enviarJson, type UsuarioAtual } from "../_lib/cliente";
 
 interface Profissional { id: number; nome: string; especialidade: string; ativo: boolean }
 interface Cliente { id: number; nome: string; email: string; telefone: string }
 
 export default function Profissionais() {
+  const [usuario, setUsuario] = useState<UsuarioAtual | null>(null);
+  const [carregando, setCarregando] = useState(true);
   const [profissionais, setProfissionais] = useState<Profissional[]>([]);
   const [clientes, setClientes] = useState<Cliente[]>([]);
   const [nome, setNome] = useState("");
@@ -16,51 +19,59 @@ export default function Profissionais() {
   const [erro, setErro] = useState("");
   const [sucesso, setSucesso] = useState("");
 
-  async function carregar() {
-    const [p, c] = await Promise.all([
-      fetch("/api/profissionais").then((r) => r.json()),
-      fetch("/api/clientes").then((r) => r.json()),
-    ]);
-    setProfissionais(p.profissionais ?? []);
-    setClientes(c.clientes ?? []);
-  }
-  useEffect(() => { carregar(); }, []);
+  const carregar = useCallback(async () => {
+    setCarregando(true);
+    try {
+      const [eu, p, c] = await Promise.all([
+        buscarUsuarioAtual(),
+        buscarJson<{ profissionais: Profissional[] }>("/api/profissionais"),
+        buscarJson<{ clientes: Cliente[] }>("/api/clientes"),
+      ]);
+      setUsuario(eu);
+      setProfissionais(p.profissionais ?? []);
+      setClientes(c.clientes ?? []);
+    } catch (e) {
+      setErro(e instanceof Error ? e.message : "Não foi possível carregar os dados.");
+    } finally {
+      setCarregando(false);
+    }
+  }, []);
+  useEffect(() => { void carregar(); }, [carregar]);
 
   async function criarProfissional(e: React.FormEvent) {
     e.preventDefault();
     setErro(""); setSucesso("");
-    const res = await fetch("/api/profissionais", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ nome, especialidade }),
-    });
-    const dados = await res.json().catch(() => ({}));
-    if (!res.ok) { setErro(dados.erro ?? "Não foi possível criar o profissional."); return; }
-    setSucesso("Profissional criado.");
-    setNome(""); setEspecialidade("");
-    await carregar();
+    try {
+      await enviarJson("/api/profissionais", { nome, especialidade });
+      setSucesso("Profissional criado.");
+      setNome(""); setEspecialidade("");
+      await carregar();
+    } catch (err) {
+      setErro(err instanceof Error ? err.message : "Não foi possível criar o profissional.");
+    }
   }
 
   async function criarCliente(e: React.FormEvent) {
     e.preventDefault();
     setErro(""); setSucesso("");
-    const res = await fetch("/api/clientes", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ nome: clienteNome, email: clienteEmail, telefone: clienteTelefone }),
-    });
-    const dados = await res.json().catch(() => ({}));
-    if (!res.ok) { setErro(dados.erro ?? "Não foi possível criar o cliente."); return; }
-    setSucesso("Cliente criado.");
-    setClienteNome(""); setClienteEmail(""); setClienteTelefone("");
-    await carregar();
+    try {
+      await enviarJson("/api/clientes", { nome: clienteNome, email: clienteEmail, telefone: clienteTelefone });
+      setSucesso("Cliente criado.");
+      setClienteNome(""); setClienteEmail(""); setClienteTelefone("");
+      await carregar();
+    } catch (err) {
+      setErro(err instanceof Error ? err.message : "Não foi possível criar o cliente.");
+    }
   }
 
   return (
     <>
       <h1>Profissionais e clientes</h1>
-      {erro && <div className="erro">{erro}</div>}
-      {sucesso && <div className="sucesso">{sucesso}</div>}
+      {erro && <div className="erro" role="alert">{erro}</div>}
+      {sucesso && <div className="sucesso" role="status">{sucesso}</div>}
+      {carregando ? (
+        <div className="cartao" role="status">Carregando…</div>
+      ) : usuario?.papel === "admin" ? (
       <div className="cartao">
         <h2>Novo profissional</h2>
         <form onSubmit={criarProfissional}>
@@ -71,6 +82,12 @@ export default function Profissionais() {
           <button className="botao" type="submit">Criar profissional</button>
         </form>
       </div>
+      ) : (
+        <div className="cartao"><p>Apenas administradores podem cadastrar profissionais e clientes.</p></div>
+      )}
+      {!carregando && profissionais.length === 0 && (
+        <div className="cartao">Nenhum profissional cadastrado ainda.</div>
+      )}
       {profissionais.map((p) => (
         <div className="cartao linha" key={p.id}>
           <div><strong>{p.nome}</strong><div className="pequeno">{p.especialidade || "Sem especialidade"}</div></div>
@@ -79,6 +96,7 @@ export default function Profissionais() {
       ))}
 
       <h2 style={{ marginTop: "2rem" }}>Clientes</h2>
+      {usuario?.papel === "admin" && (
       <div className="cartao">
         <h2>Novo cliente</h2>
         <form onSubmit={criarCliente}>
@@ -91,6 +109,10 @@ export default function Profissionais() {
           <button className="botao" type="submit">Criar cliente</button>
         </form>
       </div>
+      )}
+      {!carregando && clientes.length === 0 && (
+        <div className="cartao">Nenhum cliente cadastrado ainda.</div>
+      )}
       {clientes.map((c) => (
         <div className="cartao linha" key={c.id}>
           <div><strong>{c.nome}</strong><div className="pequeno">{c.email}</div></div>

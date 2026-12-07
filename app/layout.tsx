@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { usuarioAtual } from "@/lib/auth/atual";
+import { BotaoSair } from "./botao-sair";
 import "./globals.css";
 
 export const metadata: Metadata = {
@@ -15,13 +16,16 @@ export default async function RootLayout({ children }: { children: React.ReactNo
       <body>
         <header className="topo">
           <div className="marca">Agenda<span>Pro</span></div>
-          <nav>
-            <Link href="/painel">Painel</Link>
-            <Link href="/agenda">Agenda</Link>
-            <Link href="/servicos">Serviços</Link>
-            <Link href="/profissionais">Profissionais</Link>
+          <nav aria-label="Principal">
             {usuario ? (
-              <span className="pequeno">{usuario.nome} ({usuario.papel})</span>
+              <>
+                <Link href="/painel">Painel</Link>
+                <Link href="/agenda">Agenda</Link>
+                <Link href="/servicos">Serviços</Link>
+                <Link href="/profissionais">Profissionais</Link>
+                <span className="pequeno">{usuario.nome} ({usuario.papel})</span>
+                <BotaoSair />
+              </>
             ) : (
               <Link href="/login">Entrar</Link>
             )}

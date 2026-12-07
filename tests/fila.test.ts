@@ -8,6 +8,7 @@ process.env.DATABASE_PATH = arquivoDb;
 
 import { fecharDb } from "@/lib/repositorios/db";
 import { criarEmpresa, enfileirarNotificacao, listarNotificacoes } from "@/lib/repositorios/repositorios";
+import type { Notificacao } from "@/lib/dominio/tipos";
 import { MAX_TENTATIVAS, processarFila } from "@/lib/notificacoes/processador";
 import { gerarHashSenha, verificarSenha } from "@/lib/auth/senhas";
 
@@ -27,7 +28,7 @@ afterAll(() => {
 describe("processador da fila", () => {
   it("envia notificação válida e marca como enviada", async () => {
     enfileirarNotificacao(empresaId, "teste", "ok@exemplo.teste", { msg: "oi" });
-    const resultado = await processarFila(new Date());
+    const resultado = await processarFila(empresaId, new Date());
     expect(resultado.enviadas).toBe(1);
     const [n] = listarNotificacoes(empresaId);
     expect(n.status).toBe("enviada");
@@ -39,7 +40,7 @@ describe("processador da fila", () => {
     enfileirarNotificacao(empresaId, "teste", "x@falha.teste", { msg: "oi" });
     const agora = new Date();
 
-    let resultado = await processarFila(agora);
+    let resultado = await processarFila(empresaId, agora);
     expect(resultado.reagendadas).toBe(1);
     let [n] = listarNotificacoes(empresaId).filter((x) => x.destino === "x@falha.teste");
     expect(n.status).toBe("pendente");
@@ -50,7 +51,7 @@ describe("processador da fila", () => {
     let relogio = agora.getTime();
     for (let i = 0; i < MAX_TENTATIVAS; i++) {
       relogio += 60 * 60_000;
-      resultado = await processarFila(new Date(relogio));
+      resultado = await processarFila(empresaId, new Date(relogio));
     }
     [n] = listarNotificacoes(empresaId).filter((x) => x.destino === "x@falha.teste");
     expect(n.status).toBe("falha");
@@ -59,9 +60,43 @@ describe("processador da fila", () => {
 
   it("não processa notificações futuras", async () => {
     enfileirarNotificacao(empresaId, "teste", "y@falha.teste", {});
-    await processarFila(new Date()); // falha 1x, reagenda para o futuro
-    const resultado = await processarFila(new Date()); // ainda não venceu
+    await processarFila(empresaId, new Date()); // falha 1x, reagenda para o futuro
+    const resultado = await processarFila(empresaId, new Date()); // ainda não venceu
     expect(resultado.processadas).toBe(0);
+  });
+
+  it("não processa notificações de outra empresa (escopo multi-tenant)", async () => {
+    const outra = criarEmpresa("Outra Empresa", "outra-empresa-fila").id;
+    enfileirarNotificacao(outra, "teste", "z@exemplo.teste", {});
+
+    const resultado = await processarFila(empresaId, new Date());
+    expect(resultado.enviadas).toBe(0);
+
+    const [n] = listarNotificacoes(outra);
+    expect(n.status).toBe("pendente");
+
+    const resultadoOutra = await processarFila(outra, new Date());
+    expect(resultadoOutra.enviadas).toBe(1);
+  });
+
+  it("processamentos simultâneos não enviam duplicado (reivindicação)", async () => {
+    enfileirarNotificacao(empresaId, "teste", "concorrente@exemplo.teste", {});
+    let envios = 0;
+    const enviadorLento = async (_n: Notificacao) => {
+      envios += 1;
+      await new Promise((r) => setTimeout(r, 50));
+    };
+
+    const [r1, r2] = await Promise.all([
+      processarFila(empresaId, new Date(), enviadorLento),
+      processarFila(empresaId, new Date(), enviadorLento),
+    ]);
+
+    expect(envios).toBe(1);
+    expect(r1.enviadas + r2.enviadas).toBe(1);
+    // Só um dos processamentos reivindica/processa; o outro nem a enxerga
+    // como pendente (o lease empurra a próxima tentativa) ou a ignora.
+    expect(r1.processadas + r2.processadas).toBe(1);
   });
 });
 
@@ -79,5 +114,8 @@ describe("hash de senha (scrypt)", () => {
 
   it("rejeita hash malformado", () => {
     expect(verificarSenha("x", "lixo")).toBe(false);
+    expect(verificarSenha("x", "scrypt::")).toBe(false);
+    expect(verificarSenha("x", "scrypt:zz:yy")).toBe(false);
+    expect(verificarSenha("x", "scrypt:00:00")).toBe(false);
   });
 });

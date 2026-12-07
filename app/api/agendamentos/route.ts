@@ -1,27 +1,39 @@
 import { json, lerJson, respostaErro } from "@/lib/api-helpers";
 import { exigirUsuario } from "@/lib/auth/sessoes";
-import { podeVerAgendamento } from "@/lib/dominio/autorizacao";
+import type { Usuario } from "@/lib/dominio/tipos";
 import { listarAgendamentos } from "@/lib/repositorios/repositorios";
 import { agendar } from "@/lib/servicos/agendamentos";
-import { agendamentoSchema } from "@/lib/validacao";
+import { agendamentoSchema, agendamentosQuerySchema } from "@/lib/validacao";
 
 // GET /api/agendamentos?profissionalId=&clienteId=&de=&ate=
 // POST /api/agendamentos — cria com validação de conflito/funcionamento.
+function escopoDoUsuario(usuario: Usuario) {
+  if (usuario.papel === "profissional") {
+    return { profissionalId: usuario.profissionalId ?? -1 };
+  }
+  if (usuario.papel === "cliente") {
+    return { clienteId: usuario.clienteId ?? -1 };
+  }
+  return undefined;
+}
+
 export async function GET(req: Request) {
   try {
     const usuario = exigirUsuario(req);
     const url = new URL(req.url);
-    const num = (chave: string) => {
-      const v = url.searchParams.get(chave);
-      return v ? Number(v) : undefined;
-    };
-    const todos = listarAgendamentos(usuario.empresaId, {
-      profissionalId: num("profissionalId"),
-      clienteId: num("clienteId"),
-      de: url.searchParams.get("de") ?? undefined,
-      ate: url.searchParams.get("ate") ?? undefined,
+    const query = agendamentosQuerySchema.parse(
+      Object.fromEntries(url.searchParams.entries()),
+    );
+    const { itens, total } = listarAgendamentos(usuario.empresaId, {
+      ...query,
+      escopo: escopoDoUsuario(usuario),
     });
-    return json({ agendamentos: todos.filter((a) => podeVerAgendamento(usuario, a)) });
+    return json({
+      agendamentos: itens,
+      total,
+      limite: query.limite,
+      offset: query.offset,
+    });
   } catch (erro) {
     return respostaErro(erro);
   }

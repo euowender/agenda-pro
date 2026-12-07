@@ -17,9 +17,24 @@ export default async function Painel() {
   const inicioDia = new Date(hoje.getFullYear(), hoje.getMonth(), hoje.getDate()).toISOString();
   const fimDia = new Date(hoje.getFullYear(), hoje.getMonth(), hoje.getDate() + 1).toISOString();
 
-  const doDia = listarAgendamentos(usuario.empresaId, { de: inicioDia, ate: fimDia })
-    .filter((a) => podeVerAgendamento(usuario, a));
+  // Escopo do papel aplicado na consulta (cliente/profissional só contam
+  // o que podem ver); "ate" é exclusivo, então [inicioDia, fimDia) é hoje.
+  const escopo =
+    usuario.papel === "profissional"
+      ? { profissionalId: usuario.profissionalId ?? -1 }
+      : usuario.papel === "cliente"
+        ? { clienteId: usuario.clienteId ?? -1 }
+        : undefined;
+  const doDia = listarAgendamentos(usuario.empresaId, {
+    de: inicioDia,
+    ate: fimDia,
+    escopo,
+  }).itens.filter((a) => podeVerAgendamento(usuario, a));
   const ativos = doDia.filter((a) => a.status === "agendado");
+  const totalClientes =
+    usuario.papel === "cliente"
+      ? listarClientes(usuario.empresaId).filter((c) => c.id === usuario.clienteId).length
+      : listarClientes(usuario.empresaId).length;
   const notificacoes = usuario.papel === "admin" ? listarNotificacoes(usuario.empresaId) : [];
   const pendentes = notificacoes.filter((n) => n.status === "pendente").length;
 
@@ -31,7 +46,7 @@ export default async function Painel() {
         <div className="cartao"><div className="numero">{ativos.length}</div><div className="rotulo">Agendamentos hoje</div></div>
         <div className="cartao"><div className="numero">{listarProfissionais(usuario.empresaId).length}</div><div className="rotulo">Profissionais</div></div>
         <div className="cartao"><div className="numero">{listarServicos(usuario.empresaId).length}</div><div className="rotulo">Serviços</div></div>
-        <div className="cartao"><div className="numero">{listarClientes(usuario.empresaId).length}</div><div className="rotulo">Clientes</div></div>
+        <div className="cartao"><div className="numero">{totalClientes}</div><div className="rotulo">Clientes</div></div>
         {usuario.papel === "admin" && (
           <div className="cartao"><div className="numero">{pendentes}</div><div className="rotulo">Notificações pendentes</div></div>
         )}

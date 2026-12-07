@@ -11,9 +11,20 @@ function lerCookie(req: Request, nome: string): string | null {
   const header = req.headers.get("cookie") ?? "";
   for (const parte of header.split(";")) {
     const [chave, ...resto] = parte.trim().split("=");
-    if (chave === nome) return decodeURIComponent(resto.join("="));
+    if (chave === nome) {
+      try {
+        return decodeURIComponent(resto.join("="));
+      } catch {
+        return null; // cookie malformado = sem sessão, não erro 500
+      }
+    }
   }
   return null;
+}
+
+function atributosCookie(): string {
+  // Em produção (HTTPS), o cookie de sessão exige Secure.
+  return process.env.NODE_ENV === "production" ? "; Secure" : "";
 }
 
 export function usuarioDaRequisicao(req: Request): Usuario | null {
@@ -39,11 +50,11 @@ export function iniciarSessao(usuarioId: number): string {
   const token = gerarTokenSessao();
   criarSessao(hashToken(token), usuarioId, expiracaoSessao());
   const maxAge = 7 * 24 * 3600;
-  return `${NOME_COOKIE_SESSAO}=${token}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${maxAge}`;
+  return `${NOME_COOKIE_SESSAO}=${token}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${maxAge}${atributosCookie()}`;
 }
 
 export function encerrarSessao(req: Request): string {
   const token = lerCookie(req, NOME_COOKIE_SESSAO);
   if (token) apagarSessao(hashToken(token));
-  return `${NOME_COOKIE_SESSAO}=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0`;
+  return `${NOME_COOKIE_SESSAO}=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0${atributosCookie()}`;
 }

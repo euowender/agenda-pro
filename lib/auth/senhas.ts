@@ -16,8 +16,15 @@ export function verificarSenha(senha: string, hashSalvo: string): boolean {
   if (partes.length !== 3 || partes[0] !== "scrypt") return false;
   const salt = Buffer.from(partes[1], "hex");
   const esperado = Buffer.from(partes[2], "hex");
-  const calculado = scryptSync(senha, salt, esperado.length);
-  return esperado.length === calculado.length && timingSafeEqual(esperado, calculado);
+  // Hash malformado (salt/hash curtos ou hex inválido) nunca autentica —
+  // e nunca lança exceção (scrypt com keylen 0 lançaria).
+  if (salt.length < 16 || esperado.length !== TAMANHO_HASH) return false;
+  try {
+    const calculado = scryptSync(senha, salt, esperado.length);
+    return timingSafeEqual(esperado, calculado);
+  } catch {
+    return false;
+  }
 }
 
 /** Token de sessão aleatório (valor que vai no cookie). */

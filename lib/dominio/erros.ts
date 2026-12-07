@@ -18,6 +18,10 @@ export const erros = {
     new ErroDominio("FORA_DO_FUNCIONAMENTO", "O horário está fora do funcionamento da empresa.", 422),
   inicioNoPassado: () =>
     new ErroDominio("INICIO_NO_PASSADO", "Não é possível agendar em um horário que já passou.", 422),
+  inicioInvalido: () =>
+    new ErroDominio("INICIO_INVALIDO", "Informe um início válido em ISO 8601.", 422),
+  duracaoInvalida: () =>
+    new ErroDominio("DURACAO_INVALIDA", "A duração do serviço deve ser maior que zero.", 422),
   cancelamentoTardio: (horasMinimas: number) =>
     new ErroDominio(
       "CANCELAMENTO_TARDIO",
@@ -25,6 +29,16 @@ export const erros = {
       422,
     ),
   jaCancelado: () => new ErroDominio("JA_CANCELADO", "Este agendamento já foi cancelado.", 409),
+  jaConcluido: () => new ErroDominio("JA_CONCLUIDO", "Este agendamento já foi concluído.", 409),
+  conclusaoAntecipada: () =>
+    new ErroDominio(
+      "CONCLUSAO_ANTECIPADA",
+      "Só é possível concluir um agendamento a partir do horário de início.",
+      422,
+    ),
+  jsonInvalido: () =>
+    new ErroDominio("JSON_INVALIDO", "O corpo da requisição não é um JSON válido.", 400),
+  vinculoInvalido: (mensagem: string) => new ErroDominio("VINCULO_INVALIDO", mensagem, 422),
   naoEncontrado: (recurso: string) =>
     new ErroDominio("NAO_ENCONTRADO", `${recurso} não encontrado(a).`, 404),
   semPermissao: () =>

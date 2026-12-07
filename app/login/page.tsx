@@ -44,20 +44,32 @@ export default function Login() {
       <h1>{modo === "criar" ? "Criar sua empresa" : "Bem-vindo de volta"}</h1>
       <p className="pequeno">AgendaPro — agendamentos sem conflito, com notificações automáticas.</p>
       <div className="cartao">
-        {erro && <div className="erro">{erro}</div>}
+        {erro && <div className="erro" role="alert">{erro}</div>}
         <form onSubmit={enviar}>
           {modo === "criar" && (
             <>
               <label htmlFor="empresa">Nome da empresa</label>
-              <input id="empresa" value={empresaNome} onChange={(e) => setEmpresaNome(e.target.value)} required />
+              <input id="empresa" value={empresaNome} onChange={(e) => setEmpresaNome(e.target.value)} autoComplete="organization" required />
               <label htmlFor="nome">Seu nome</label>
-              <input id="nome" value={nome} onChange={(e) => setNome(e.target.value)} required />
+              <input id="nome" value={nome} onChange={(e) => setNome(e.target.value)} autoComplete="name" required />
             </>
           )}
           <label htmlFor="email">E-mail</label>
-          <input id="email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} required />
+          <input id="email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="email" required />
           <label htmlFor="senha">Senha</label>
-          <input id="senha" type="password" value={senha} onChange={(e) => setSenha(e.target.value)} required />
+          <input
+            id="senha"
+            type="password"
+            value={senha}
+            onChange={(e) => setSenha(e.target.value)}
+            autoComplete={modo === "criar" ? "new-password" : "current-password"}
+            minLength={modo === "criar" ? 8 : undefined}
+            aria-describedby={modo === "criar" ? "senha-dica" : undefined}
+            required
+          />
+          {modo === "criar" && (
+            <p className="pequeno" id="senha-dica">Mínimo de 8 caracteres.</p>
+          )}
           <button className="botao" type="submit" disabled={enviando} style={{ width: "100%" }}>
             {enviando ? "Aguarde…" : modo === "criar" ? "Criar conta" : "Entrar"}
           </button>

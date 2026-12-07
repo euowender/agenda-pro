@@ -39,14 +39,59 @@ export const agendamentoSchema = z.object({
   inicio: z.string().datetime({ message: "Informe o início em ISO 8601" }),
 });
 
-export const usuarioSchema = z.object({
-  nome,
-  email,
-  senha,
-  papel: z.enum(["admin", "profissional", "cliente"]),
-  profissionalId: z.number().int().positive().nullable().default(null),
-  clienteId: z.number().int().positive().nullable().default(null),
-});
+export const usuarioSchema = z
+  .object({
+    nome,
+    email,
+    senha,
+    papel: z.enum(["admin", "profissional", "cliente"]),
+    profissionalId: z.number().int().positive().nullable().default(null),
+    clienteId: z.number().int().positive().nullable().default(null),
+  })
+  .superRefine((dados, ctx) => {
+    // O vínculo precisa combinar com o papel, senão nasce uma conta que
+    // não enxerga nada (ex.: cliente sem clienteId) ou com vínculo cruzado.
+    if (dados.papel === "profissional") {
+      if (dados.profissionalId === null) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["profissionalId"], message: "Usuário profissional precisa de profissionalId" });
+      }
+      if (dados.clienteId !== null) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["clienteId"], message: "Usuário profissional não deve ter clienteId" });
+      }
+    } else if (dados.papel === "cliente") {
+      if (dados.clienteId === null) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["clienteId"], message: "Usuário cliente precisa de clienteId" });
+      }
+      if (dados.profissionalId !== null) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["profissionalId"], message: "Usuário cliente não deve ter profissionalId" });
+      }
+    } else if (dados.profissionalId !== null || dados.clienteId !== null) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Usuário admin não deve ter profissionalId/clienteId" });
+    }
+  });
+
+/** Parâmetro :id das rotas /api/agendamentos/:id/... */
+export const idParamSchema = z.coerce
+  .number({ invalid_type_error: "id deve ser um número" })
+  .int("id deve ser um número inteiro")
+  .positive("id deve ser positivo");
+
+/** Query de GET /api/agendamentos (de inclusivo, ate exclusivo). */
+export const agendamentosQuerySchema = z
+  .object({
+    profissionalId: z.coerce.number().int().positive().optional(),
+    clienteId: z.coerce.number().int().positive().optional(),
+    de: z.string().datetime({ message: "de deve ser ISO 8601" }).optional(),
+    ate: z.string().datetime({ message: "ate deve ser ISO 8601" }).optional(),
+    status: z.enum(["agendado", "cancelado", "concluido"]).optional(),
+    limite: z.coerce.number().int().min(1).max(500).optional().default(100),
+    offset: z.coerce.number().int().min(0).optional().default(0),
+  })
+  .strict()
+  .refine((q) => !q.de || !q.ate || q.de < q.ate, {
+    message: "de deve ser anterior a ate",
+    path: ["ate"],
+  });
 
 export function slugificar(texto: string): string {
   return texto

@@ -10,6 +10,7 @@ import {
   definirHorarios,
 } from "@/lib/repositorios/repositorios";
 import { agendar } from "@/lib/servicos/agendamentos";
+import { executarTransacao } from "@/lib/repositorios/db";
 
 // Seed de demonstração: empresa fictícia com profissionais, serviços,
 // clientes, usuários dos três papéis e um agendamento de exemplo.
@@ -28,6 +29,12 @@ function main() {
     console.log("Seed já aplicado (admin@studiozen.teste existe). Nada a fazer.");
     return;
   }
+
+  // Transação: o seed inteiro entra ou nada entra (sem seed pela metade).
+  executarTransacao(aplicarSeed);
+}
+
+function aplicarSeed() {
 
   const empresa = criarEmpresa("Studio Zen (demo)", "studio-zen-demo");
   definirHorarios(empresa.id, horariosPadrao(empresa.id));

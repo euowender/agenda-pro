@@ -4,10 +4,11 @@ import {
   calcularIntervalo,
   intervalosSeSobrepoem,
   verificarCancelamento,
+  verificarConclusao,
   verificarConflito,
   verificarFuncionamento,
 } from "@/lib/dominio/horarios";
-import { podeVerAgendamento, exigirPodeCriarAgendamento } from "@/lib/dominio/autorizacao";
+import { podeVerAgendamento, exigirPodeConcluir, exigirPodeCriarAgendamento } from "@/lib/dominio/autorizacao";
 import type { Agendamento, HorarioFuncionamento, Servico, Usuario } from "@/lib/dominio/tipos";
 
 // Testes unitários das regras puras de domínio.
@@ -45,8 +46,19 @@ describe("calcularIntervalo", () => {
   it("rejeita início no passado", () => {
     expect(() => calcularIntervalo("2026-12-07T07:00:00", servico, agora)).toThrowError(ErroDominio);
   });
-  it("rejeita data inválida", () => {
-    expect(() => calcularIntervalo("não-é-data", servico, agora)).toThrowError(ErroDominio);
+  it("rejeita data inválida com código próprio (não INICIO_NO_PASSADO)", () => {
+    try {
+      calcularIntervalo("não-é-data", servico, agora);
+      expect.unreachable();
+    } catch (e) {
+      expect((e as ErroDominio).codigo).toBe("INICIO_INVALIDO");
+    }
+  });
+
+  it("rejeita serviço com duração inválida", () => {
+    expect(() =>
+      calcularIntervalo("2026-12-08T10:00:00", { ...servico, duracaoMin: 0 }, agora),
+    ).toThrowError(ErroDominio);
   });
 });
 
@@ -102,6 +114,26 @@ describe("verificarFuncionamento", () => {
     const intervalo = { inicioMs: Date.parse("2026-12-07T23:30:00"), fimMs: Date.parse("2026-12-08T00:30:00") };
     expect(() => verificarFuncionamento(intervalo, horarios)).toThrowError(ErroDominio);
   });
+
+  it("segundos contam: terminar 18:00:30 com fechamento 18:00 é fora", () => {
+    const intervalo = { inicioMs: Date.parse("2026-12-07T17:30:00"), fimMs: Date.parse("2026-12-07T18:00:30") };
+    expect(() => verificarFuncionamento(intervalo, horarios)).toThrowError(ErroDominio);
+    const exato = { inicioMs: Date.parse("2026-12-07T17:00:00"), fimMs: Date.parse("2026-12-07T18:00:00") };
+    expect(() => verificarFuncionamento(exato, horarios)).not.toThrow();
+  });
+
+  it("turno que cruza a meia-noite (22h–02h) aceita noite e madrugada", () => {
+    const noturno: HorarioFuncionamento[] = [
+      { id: 1, empresaId: 1, diaSemana: 1, abre: "22:00", fecha: "02:00" },
+    ];
+    const noite = { inicioMs: Date.parse("2026-12-07T23:00:00"), fimMs: Date.parse("2026-12-07T23:30:00") };
+    expect(() => verificarFuncionamento(noite, noturno)).not.toThrow();
+    // 00:30 de terça pertence à janela que abriu segunda às 22:00.
+    const madrugada = { inicioMs: Date.parse("2026-12-08T00:30:00"), fimMs: Date.parse("2026-12-08T01:00:00") };
+    expect(() => verificarFuncionamento(madrugada, noturno)).not.toThrow();
+    const depois = { inicioMs: Date.parse("2026-12-08T03:00:00"), fimMs: Date.parse("2026-12-08T03:30:00") };
+    expect(() => verificarFuncionamento(depois, noturno)).toThrowError(ErroDominio);
+  });
 });
 
 describe("verificarCancelamento", () => {
@@ -115,6 +147,47 @@ describe("verificarCancelamento", () => {
   it("rejeita cancelar o que já foi cancelado", () => {
     const cancelado = agendamento("2026-12-08T10:00:00", "2026-12-08T11:00:00", "cancelado");
     expect(() => verificarCancelamento(cancelado, new Date("2026-12-07T08:00:00"))).toThrowError(ErroDominio);
+  });
+
+  it("cancelar concluído retorna JA_CONCLUIDO (não JA_CANCELADO)", () => {
+    const concluido = agendamento("2026-12-08T10:00:00", "2026-12-08T11:00:00", "concluido");
+    try {
+      verificarCancelamento(concluido, new Date("2026-12-07T08:00:00"));
+      expect.unreachable();
+    } catch (e) {
+      expect((e as ErroDominio).codigo).toBe("JA_CONCLUIDO");
+      expect((e as ErroDominio).statusHttp).toBe(409);
+    }
+  });
+
+  it("exatamente no limite de 2h ainda pode cancelar", () => {
+    expect(() => verificarCancelamento(ag, new Date("2026-12-08T08:00:00"))).not.toThrow();
+  });
+});
+
+describe("verificarConclusao", () => {
+  const ag = agendamento("2026-12-08T10:00:00", "2026-12-08T11:00:00");
+
+  it("permite concluir a partir do início", () => {
+    expect(() => verificarConclusao(ag, new Date("2026-12-08T10:00:00"))).not.toThrow();
+    expect(() => verificarConclusao(ag, new Date("2026-12-08T12:00:00"))).not.toThrow();
+  });
+
+  it("rejeita concluir antes do início (422)", () => {
+    try {
+      verificarConclusao(ag, new Date("2026-12-08T09:59:00"));
+      expect.unreachable();
+    } catch (e) {
+      expect((e as ErroDominio).codigo).toBe("CONCLUSAO_ANTECIPADA");
+      expect((e as ErroDominio).statusHttp).toBe(422);
+    }
+  });
+
+  it("rejeita concluir cancelado/concluído (409)", () => {
+    const cancelado = agendamento("2026-12-08T10:00:00", "2026-12-08T11:00:00", "cancelado");
+    const concluido = agendamento("2026-12-08T10:00:00", "2026-12-08T11:00:00", "concluido");
+    expect(() => verificarConclusao(cancelado, new Date("2026-12-08T12:00:00"))).toThrowError(ErroDominio);
+    expect(() => verificarConclusao(concluido, new Date("2026-12-08T12:00:00"))).toThrowError(ErroDominio);
   });
 });
 
@@ -138,6 +211,19 @@ describe("autorização (RBAC + multi-tenant)", () => {
   it("ninguém vê agendamento de outra empresa", () => {
     expect(podeVerAgendamento(admin, { ...ag, empresaId: 2 })).toBe(false);
   });
+  it("concluir é da equipe: admin e profissional dono sim, cliente não", () => {
+    expect(() => exigirPodeConcluir(admin, ag)).not.toThrow();
+    expect(() => exigirPodeConcluir(profissional, ag)).not.toThrow();
+    expect(() => exigirPodeConcluir(profissional, { ...ag, profissionalId: 8 })).toThrowError(ErroDominio);
+    expect(() => exigirPodeConcluir(cliente, ag)).toThrowError(ErroDominio);
+    try {
+      exigirPodeConcluir(admin, { ...ag, empresaId: 2 });
+      expect.unreachable();
+    } catch (e) {
+      expect((e as ErroDominio).statusHttp).toBe(404);
+    }
+  });
+
   it("cliente só agenda para si; profissional não agenda", () => {
     expect(() => exigirPodeCriarAgendamento(cliente, 9)).not.toThrow();
     expect(() => exigirPodeCriarAgendamento(cliente, 10)).toThrowError(ErroDominio);

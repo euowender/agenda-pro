@@ -118,3 +118,21 @@ export function fecharDb(): void {
 export function agoraIso(): string {
   return new Date().toISOString();
 }
+
+/**
+ * Executa `fn` dentro de uma transação do SQLite: ou tudo é gravado, ou
+ * nada é. É o que torna "verificar conflito + inserir + enfileirar" e
+ * "criar empresa + horários + admin" operações atômicas.
+ */
+export function executarTransacao<T>(fn: () => T): T {
+  return obterDb().transaction(fn)();
+}
+
+/** True quando o erro é violação de UNIQUE (ex.: e-mail ou slug repetido). */
+export function ehViolacaoUnique(erro: unknown): boolean {
+  const e = erro as { code?: string; message?: string };
+  return (
+    e?.code === "SQLITE_CONSTRAINT_UNIQUE" ||
+    (typeof e?.message === "string" && e.message.includes("UNIQUE constraint failed"))
+  );
+}

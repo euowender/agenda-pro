@@ -23,7 +23,10 @@ export function intervaloDoAgendamento(ag: Pick<Agendamento, "inicio" | "fim">):
 export function calcularIntervalo(inicioIso: string, servico: Servico, agora: Date): Intervalo {
   const inicioMs = Date.parse(inicioIso);
   if (Number.isNaN(inicioMs)) {
-    throw erros.inicioNoPassado();
+    throw erros.inicioInvalido();
+  }
+  if (!Number.isFinite(servico.duracaoMin) || servico.duracaoMin <= 0) {
+    throw erros.duracaoInvalida();
   }
   if (inicioMs <= agora.getTime()) {
     throw erros.inicioNoPassado();
@@ -49,38 +52,50 @@ export function verificarConflito(
   }
 }
 
-function minutosDoDia(hhmm: string): number {
+function instanteDoDia(base: Date, hhmm: string): number {
   const [h, m] = hhmm.split(":").map(Number);
-  return h * 60 + m;
+  // h pode ser 24 ("24:00" = meia-noite do dia seguinte); o Date normaliza.
+  return new Date(base.getFullYear(), base.getMonth(), base.getDate(), h, m).getTime();
 }
 
 /**
- * O intervalo precisa caber inteiro dentro do horário de funcionamento do
- * dia da semana correspondente (horário local do servidor). Agendamentos que
- * cruzam a meia-noite são rejeitados.
+ * Janela [abre, fecha] de um dia. Se `fecha` <= `abre` (ex.: 22:00–02:00),
+ * o fechamento cai no dia seguinte (turno que cruza a meia-noite).
+ */
+function janelaDoDia(base: Date, horario: HorarioFuncionamento): Intervalo {
+  const abreMs = instanteDoDia(base, horario.abre);
+  let fechaMs = instanteDoDia(base, horario.fecha);
+  if (fechaMs <= abreMs) {
+    fechaMs = instanteDoDia(
+      new Date(base.getFullYear(), base.getMonth(), base.getDate() + 1),
+      horario.fecha,
+    );
+  }
+  return { inicioMs: abreMs, fimMs: fechaMs };
+}
+
+/**
+ * O intervalo precisa caber inteiro dentro do horário de funcionamento.
+ * A comparação é em milissegundos (segundos contam: terminar 18:00:30 com
+ * fechamento às 18:00 é fora do funcionamento). Turnos que cruzam a
+ * meia-noite são aceitos: um agendamento às 00:30 pode pertencer à janela
+ * que abriu às 22:00 do dia anterior.
  */
 export function verificarFuncionamento(
   intervalo: Intervalo,
   horarios: HorarioFuncionamento[],
 ): void {
   const inicio = new Date(intervalo.inicioMs);
-  const fim = new Date(intervalo.fimMs);
-  const mesmoDia =
-    inicio.getFullYear() === fim.getFullYear() &&
-    inicio.getMonth() === fim.getMonth() &&
-    inicio.getDate() === fim.getDate();
-  if (!mesmoDia) {
-    throw erros.foraDoFuncionamento();
+  const candidatos = [inicio, new Date(inicio.getFullYear(), inicio.getMonth(), inicio.getDate() - 1)];
+  for (const base of candidatos) {
+    const horario = horarios.find((h) => h.diaSemana === base.getDay());
+    if (!horario) continue;
+    const janela = janelaDoDia(base, horario);
+    if (intervalo.inicioMs >= janela.inicioMs && intervalo.fimMs <= janela.fimMs) {
+      return;
+    }
   }
-  const horario = horarios.find((h) => h.diaSemana === inicio.getDay());
-  if (!horario) {
-    throw erros.foraDoFuncionamento();
-  }
-  const inicioMin = inicio.getHours() * 60 + inicio.getMinutes();
-  const fimMin = fim.getHours() * 60 + fim.getMinutes();
-  if (inicioMin < minutosDoDia(horario.abre) || fimMin > minutosDoDia(horario.fecha)) {
-    throw erros.foraDoFuncionamento();
-  }
+  throw erros.foraDoFuncionamento();
 }
 
 /**
@@ -95,12 +110,31 @@ export function verificarCancelamento(
   if (agendamento.status === "cancelado") {
     throw erros.jaCancelado();
   }
-  if (agendamento.status !== "agendado") {
-    throw erros.jaCancelado();
+  if (agendamento.status === "concluido") {
+    throw erros.jaConcluido();
   }
   const limiteMs = Date.parse(agendamento.inicio) - antecedenciaHoras * 3_600_000;
   if (agora.getTime() > limiteMs) {
     throw erros.cancelamentoTardio(antecedenciaHoras);
+  }
+}
+
+/**
+ * Conclusão só é permitida para agendamentos ativos cujo início já chegou
+ * (não faz sentido concluir um atendimento que ainda não começou).
+ */
+export function verificarConclusao(
+  agendamento: Pick<Agendamento, "inicio" | "status">,
+  agora: Date,
+): void {
+  if (agendamento.status === "cancelado") {
+    throw erros.jaCancelado();
+  }
+  if (agendamento.status === "concluido") {
+    throw erros.jaConcluido();
+  }
+  if (agora.getTime() < Date.parse(agendamento.inicio)) {
+    throw erros.conclusaoAntecipada();
   }
 }
 
