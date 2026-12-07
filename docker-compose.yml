@@ -1,0 +1,13 @@
+services:
+  agenda-pro:
+    build: .
+    ports:
+      - "3000:3000"
+    environment:
+      DATABASE_PATH: /data/agenda.db
+    volumes:
+      - agenda-data:/data
+    restart: unless-stopped
+
+volumes:
+  agenda-data:
